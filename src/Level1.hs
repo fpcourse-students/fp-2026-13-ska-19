@@ -26,9 +26,22 @@ equations env@(Env types) term expected = case term of
   Var name -> case Map.lookup name types of
     Nothing -> throwError ("Свободная переменная: " <> name)
     Just ty -> pure [(expected, ty)]
-  Lam _ _ -> todo "equations.Lam"
-  App _ _ -> todo "equations.App"
-  If {} -> todo "equations.If"
+  Lam name body -> do
+    a <- fresh
+    b <- fresh
+    let env' = Env (Map.insert name a types)
+    bodyEqs <- equations env' body b
+    pure ((expected, a :-> b) : bodyEqs)
+  App fun arg -> do
+    p <- fresh
+    funEqs <- equations env fun (p :-> expected)
+    argEqs <- equations env arg p
+    pure (funEqs ++ argEqs)
+  If cond yes no -> do
+    condEqs <- equations env cond TBool
+    yesEqs  <- equations env yes expected
+    noEqs   <- equations env no expected
+    pure (condEqs ++ yesEqs ++ noEqs)
 
 
 -- 1.2. Главный унификатор.
@@ -37,7 +50,21 @@ equations env@(Env types) term expected = case term of
 -- сообщите причину отказа.
 
 unify :: MonadError String m => Ty -> Ty -> m SubstTy
-unify = todo "unify"
+unify left right = case (left, right) of
+  (TInt, TInt) -> pure mempty
+  (TBool, TBool) -> pure mempty
+  (TVar name, ty) -> bind name ty
+  (ty, TVar name) -> bind name ty
+  (a1 :-> a2, b1 :-> b2) -> do
+    s1 <- unify a1 b1
+    s2 <- unify (appSubstTy s1 a2) (appSubstTy s1 b2)
+    pure (s2 <> s1)
+  _ -> throwError "типы не унифицируются"
+  where
+    bind name ty
+      | TVar name == ty = pure mempty
+      | name `Set.member` freeTVars ty = throwError "переменная входит в тип"
+      | otherwise = pure (substTyOf [(name, ty)])
 
 
 -- 1.3. Решение системы уравнений.
@@ -47,8 +74,11 @@ unify = todo "unify"
 -- В Types даны применение и композиция подстановок.
 
 solve :: MonadError String m => [Equation] -> m SubstTy
-solve = todo "solve"
-
+solve [] = pure mempty
+solve ((left, right) : eqs) = do
+  s <- unify left right
+  rest <- solve (map (bimap (appSubstTy s) (appSubstTy s)) eqs)
+  pure (rest <> s)
 
 -- 1.4. Главный тип замкнутого терма.
 --
@@ -56,5 +86,8 @@ solve = todo "solve"
 -- к типу корня. Если у терма нет типа, верните ошибку.
 
 inferClosed :: Expr -> Either String Ty
-inferClosed _term = runInfer do
-  todo "inferClosed"
+inferClosed term = runInfer do
+  r <- fresh
+  eqs <- equations (envOf []) term r
+  subst <- solve eqs
+  pure (appSubstTy subst r)
